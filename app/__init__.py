@@ -1,8 +1,10 @@
 """OOPsVerse Flask application factory, security headers, and CLI management commands."""
 import os
 from pathlib import Path
+import tempfile
 import click
 from flask import Flask, render_template
+from werkzeug.middleware.proxy_fix import ProxyFix
 from app.config import CONFIG_MAP
 from app.extensions import csrf, db, limiter, login_manager, migrate
 from app.models.user import User
@@ -10,15 +12,24 @@ from app.models.user import User
 
 def create_app(config_name: str | None = None) -> Flask:
     """Create and configure the OOPsVerse Flask application."""
-    app = Flask(__name__, instance_relative_config=True)
+    is_vercel = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+    flask_kwargs: dict[str, object] = {"instance_relative_config": True}
+    if is_vercel:
+        flask_kwargs["instance_path"] = str(Path(tempfile.gettempdir()) / "instance")
+    app = Flask(__name__, **flask_kwargs)
 
-    env_name = config_name or os.getenv("FLASK_ENV", "development")
+    env_name = config_name or os.getenv("FLASK_ENV") or (
+        "production" if os.getenv("VERCEL_ENV") == "production" or is_vercel else "development"
+    )
     cfg_cls = CONFIG_MAP.get(env_name, CONFIG_MAP["development"])
     app.config.from_object(cfg_cls)
 
-    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
-    if app.config.get("STORAGE_BACKEND") == "local":
-        Path(app.config["LOCAL_STORAGE_DIR"]).mkdir(parents=True, exist_ok=True)
+    try:
+        Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+        if app.config.get("STORAGE_BACKEND") == "local":
+            Path(app.config["LOCAL_STORAGE_DIR"]).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        app.logger.warning("Skipping directory creation on read-only filesystem.")
 
     # Initialize extensions
     db.init_app(app)
@@ -89,6 +100,9 @@ def create_app(config_name: str | None = None) -> Flask:
     def internal_error(_err):
         db.session.rollback()
         return render_template("errors/error.html", code=500, title="Server Error", message="An unexpected server error occurred. Please try again."), 500
+
+    if not app.config.get("TESTING"):
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
     _register_cli_commands(app)
     return app

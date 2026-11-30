@@ -2,10 +2,13 @@
 import os
 from datetime import timedelta
 from pathlib import Path
+import tempfile
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+_IS_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+_TEMP_DIR = Path(tempfile.gettempdir())
 
 
 def _normalize_database_url(url: str) -> str:
@@ -26,10 +29,17 @@ class Config:
     """Base configuration shared across environments."""
 
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-insecure-change-me-before-production")
-    APP_BASE_URL = os.getenv("APP_BASE_URL", "http://127.0.0.1:5000").rstrip("/")
+    _vercel_url = os.getenv("VERCEL_URL", "").strip()
+    _default_base_url = f"https://{_vercel_url}" if _vercel_url else "http://127.0.0.1:5000"
+    APP_BASE_URL = (os.getenv("APP_BASE_URL") or _default_base_url).rstrip("/")
 
-    _default_db = f"sqlite:///{(BASE_DIR / 'instance' / 'oopsverse_dev.db').as_posix()}"
-    SQLALCHEMY_DATABASE_URI = _normalize_database_url(os.getenv("DATABASE_URL", _default_db))
+    _default_db_path = (
+        (_TEMP_DIR / "oopsverse_dev.db")
+        if _IS_VERCEL
+        else (BASE_DIR / "instance" / "oopsverse_dev.db")
+    )
+    _default_db = f"sqlite:///{_default_db_path.as_posix()}"
+    SQLALCHEMY_DATABASE_URI = _normalize_database_url(os.getenv("DATABASE_URL") or _default_db)
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,
@@ -59,7 +69,9 @@ class Config:
 
     # Storage (Supabase or local dev)
     STORAGE_BACKEND = os.getenv("STORAGE_BACKEND", "local").lower()
-    LOCAL_STORAGE_DIR = os.getenv("LOCAL_STORAGE_DIR", str(BASE_DIR / "local_storage"))
+    LOCAL_STORAGE_DIR = os.getenv("LOCAL_STORAGE_DIR") or (
+        str(_TEMP_DIR / "local_storage") if _IS_VERCEL else str(BASE_DIR / "local_storage")
+    )
     SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
     SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
     SUPABASE_AVATAR_BUCKET = os.getenv("SUPABASE_AVATAR_BUCKET", "oopsverse-avatars")
